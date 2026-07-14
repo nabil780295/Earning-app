@@ -4,7 +4,7 @@ import {
   GoogleAuthProvider, signInWithPopup, signOut, 
   onAuthStateChanged, User as FirebaseUser,
   createUserWithEmailAndPassword, signInWithEmailAndPassword,
-  updateProfile
+  updateProfile, signInAnonymously
 } from 'firebase/auth';
 import { 
   collection, query, where, onSnapshot, doc, getDoc, 
@@ -71,15 +71,47 @@ export default function App() {
 
   // Monitor Firebase Auth State
   useEffect(() => {
+    let unsubProfile: (() => void) | null = null;
+
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
       setLoadingAuth(true);
+      if (unsubProfile) {
+        unsubProfile();
+        unsubProfile = null;
+      }
+
       if (user) {
+        // If there's a custom user logged in, let the custom auth handling manage it
+        const customSessionStr = localStorage.getItem('taskbazar_custom_user');
+        if (customSessionStr) {
+          try {
+            const customSession = JSON.parse(customSessionStr);
+            const userRef = doc(db, 'users', customSession.id);
+            const snap = await getDoc(userRef);
+            if (snap.exists() && snap.data().password === customSession.password) {
+              const profile = { userId: snap.id, ...snap.data() } as AppUser;
+              setUserProfile(profile);
+              setFirebaseUser({
+                ...user,
+                uid: profile.userId,
+                email: profile.email,
+                displayName: profile.displayName
+              } as any);
+              setLoadingAuth(false);
+              return;
+            }
+          } catch (e) {
+            console.error("Custom session reload failed:", e);
+          }
+        }
+
+        // Otherwise, this is a standard Google Sign-In user
         setFirebaseUser(user);
         
         // Listen/fetch User profile document
         const userRef = doc(db, 'users', user.uid);
         
-        const unsubProfile = onSnapshot(userRef, async (snap) => {
+        unsubProfile = onSnapshot(userRef, async (snap) => {
           if (snap.exists()) {
             setUserProfile({ userId: snap.id, ...snap.data() } as AppUser);
           } else {
@@ -108,16 +140,43 @@ export default function App() {
           handleFirestoreError(error, OperationType.GET, `users/${user.uid}`);
           setLoadingAuth(false);
         });
-
-        return () => unsubProfile();
       } else {
+        // Also check if there are custom credentials in localStorage for an auto-login attempt!
+        const customSessionStr = localStorage.getItem('taskbazar_custom_user');
+        if (customSessionStr) {
+          try {
+            const customSession = JSON.parse(customSessionStr);
+            // Sign in anonymously first to get Firebase Auth context
+            const anonUserCred = await signInAnonymously(auth);
+            const userRef = doc(db, 'users', customSession.id);
+            const snap = await getDoc(userRef);
+            if (snap.exists() && snap.data().password === customSession.password) {
+              const profile = { userId: snap.id, ...snap.data() } as AppUser;
+              setUserProfile(profile);
+              setFirebaseUser({
+                ...anonUserCred.user,
+                uid: profile.userId,
+                email: profile.email,
+                displayName: profile.displayName
+              } as any);
+              setLoadingAuth(false);
+              return;
+            }
+          } catch (e) {
+            console.error("Auto-login custom user failed:", e);
+          }
+        }
+
         setFirebaseUser(null);
         setUserProfile(null);
         setLoadingAuth(false);
       }
     });
 
-    return () => unsubscribe();
+    return () => {
+      unsubscribe();
+      if (unsubProfile) unsubProfile();
+    };
   }, []);
 
   // Listen to Available Tasks
@@ -161,29 +220,58 @@ export default function App() {
   // Handle Email & Password Registration
   const handleEmailRegister = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!emailInput.trim() || !passwordInput.trim() || !displayNameInput.trim()) {
+    const cleanEmail = emailInput.trim();
+    if (!cleanEmail || !passwordInput.trim() || !displayNameInput.trim()) {
       setAppError('সবগুলো ফিল্ড পূরণ করুন। (Please fill in all fields.)');
       return;
     }
     setLoadingAuth(true);
     setAppError(null);
     setAppSuccess(null);
-    registrationDisplayNameRef.current = displayNameInput.trim();
     try {
-      const userCredential = await createUserWithEmailAndPassword(auth, emailInput.trim(), passwordInput.trim());
-      await updateProfile(userCredential.user, { displayName: displayNameInput.trim() });
+      // 1. Sign in anonymously first to get a valid Firestore context
+      const anonCred = await signInAnonymously(auth);
+
+      // 2. Check if a user with this email already exists in Firestore
+      const userRef = doc(db, 'users', cleanEmail);
+      const userSnap = await getDoc(userRef);
+      if (userSnap.exists()) {
+        setAppError('এই ইমেইলটি ইতিপূর্বে ব্যবহার করা হয়েছে। (This email is already registered.)');
+        setLoadingAuth(false);
+        return;
+      }
+
+      // 3. Create the user profile in Firestore
+      const newProfile: AppUser = {
+        userId: cleanEmail,
+        email: cleanEmail,
+        displayName: displayNameInput.trim(),
+        photoURL: '',
+        balance: 0,
+        completedTasksCount: 0,
+        createdAt: new Date().toISOString(),
+        isAdmin: cleanEmail === 'nabil780295@gmail.com', // Bootstrap admin
+        password: passwordInput.trim()
+      };
+
+      await setDoc(userRef, newProfile);
+
+      // 4. Save custom session to localStorage
+      localStorage.setItem('taskbazar_custom_user', JSON.stringify({ id: cleanEmail, password: passwordInput.trim() }));
+
+      // 5. Update state
+      setUserProfile(newProfile);
+      setFirebaseUser({
+        ...anonCred.user,
+        uid: cleanEmail,
+        email: cleanEmail,
+        displayName: displayNameInput.trim()
+      } as any);
+
       setAppSuccess('অ্যাকাউন্ট সফলভাবে তৈরি হয়েছে! (Account created successfully!)');
     } catch (err: any) {
       console.error(err);
-      if (err.code === 'auth/email-already-in-use') {
-        setAppError('এই ইমেইলটি ইতিপূর্বে ব্যবহার করা হয়েছে। (This email is already registered.)');
-      } else if (err.code === 'auth/weak-password') {
-        setAppError('পাসওয়ার্ড কমপক্ষে ৬ ডিজিটের হতে হবে। (Password must be at least 6 characters.)');
-      } else if (err.code === 'auth/invalid-email') {
-        setAppError('অনুগ্রহ করে সঠিক ইমেইল প্রদান করুন। (Please enter a valid email.)');
-      } else {
-        setAppError(err.message || 'Error creating account.');
-      }
+      setAppError(err.message || 'Error creating account.');
     } finally {
       setLoadingAuth(false);
     }
@@ -192,7 +280,8 @@ export default function App() {
   // Handle Email & Password Login
   const handleEmailLogin = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!emailInput.trim() || !passwordInput.trim()) {
+    const cleanEmail = emailInput.trim();
+    if (!cleanEmail || !passwordInput.trim()) {
       setAppError('ইমেইল এবং পাসওয়ার্ড প্রদান করুন। (Please enter email and password.)');
       return;
     }
@@ -200,14 +289,36 @@ export default function App() {
     setAppError(null);
     setAppSuccess(null);
     try {
-      await signInWithEmailAndPassword(auth, emailInput.trim(), passwordInput.trim());
+      // 1. Sign in anonymously first
+      const anonCred = await signInAnonymously(auth);
+
+      // 2. Fetch the user profile from Firestore
+      const userRef = doc(db, 'users', cleanEmail);
+      const userSnap = await getDoc(userRef);
+      if (!userSnap.exists() || userSnap.data().password !== passwordInput.trim()) {
+        setAppError('ভুল ইমেইল বা পাসওয়ার্ড। (Incorrect email or password.)');
+        setLoadingAuth(false);
+        return;
+      }
+
+      const profile = { userId: userSnap.id, ...userSnap.data() } as AppUser;
+
+      // 3. Save custom session to localStorage
+      localStorage.setItem('taskbazar_custom_user', JSON.stringify({ id: cleanEmail, password: passwordInput.trim() }));
+
+      // 4. Update states
+      setUserProfile(profile);
+      setFirebaseUser({
+        ...anonCred.user,
+        uid: cleanEmail,
+        email: profile.email,
+        displayName: profile.displayName
+      } as any);
+
+      setAppSuccess('লগইন সফল হয়েছে! (Login successful!)');
     } catch (err: any) {
       console.error(err);
-      if (err.code === 'auth/user-not-found' || err.code === 'auth/wrong-password' || err.code === 'auth/invalid-credential') {
-        setAppError('ভুল ইমেইল বা পাসওয়ার্ড। (Incorrect email or password.)');
-      } else {
-        setAppError(err.message || 'Error logging in.');
-      }
+      setAppError(err.message || 'Error logging in.');
     } finally {
       setLoadingAuth(false);
     }
@@ -232,23 +343,52 @@ export default function App() {
     setAppError(null);
     setAppSuccess(null);
     
-    // Simulate email
     const simulatedEmail = `${cleanPhone}@taskbazar.com`;
-    registrationDisplayNameRef.current = displayNameInput.trim();
 
     try {
-      const userCredential = await createUserWithEmailAndPassword(auth, simulatedEmail, passwordInput.trim());
-      await updateProfile(userCredential.user, { displayName: displayNameInput.trim() });
+      // 1. Sign in anonymously
+      const anonCred = await signInAnonymously(auth);
+
+      // 2. Check if already exists in Firestore
+      const userRef = doc(db, 'users', cleanPhone);
+      const userSnap = await getDoc(userRef);
+      if (userSnap.exists()) {
+        setAppError('এই মোবাইল নম্বরটি ইতিপূর্বে নিবন্ধিত হয়েছে। (This phone number is already registered.)');
+        setLoadingAuth(false);
+        return;
+      }
+
+      // 3. Create the profile in Firestore
+      const newProfile: AppUser = {
+        userId: cleanPhone,
+        email: simulatedEmail,
+        displayName: displayNameInput.trim(),
+        photoURL: '',
+        balance: 0,
+        completedTasksCount: 0,
+        createdAt: new Date().toISOString(),
+        isAdmin: cleanPhone === '01634102999', // Bootstrap admin
+        password: passwordInput.trim()
+      };
+
+      await setDoc(userRef, newProfile);
+
+      // 4. Save custom session to localStorage
+      localStorage.setItem('taskbazar_custom_user', JSON.stringify({ id: cleanPhone, password: passwordInput.trim() }));
+
+      // 5. Update state
+      setUserProfile(newProfile);
+      setFirebaseUser({
+        ...anonCred.user,
+        uid: cleanPhone,
+        email: simulatedEmail,
+        displayName: displayNameInput.trim()
+      } as any);
+
       setAppSuccess('মোবাইল নম্বর দিয়ে অ্যাকাউন্ট সফলভাবে তৈরি হয়েছে! (Mobile account registered!)');
     } catch (err: any) {
       console.error(err);
-      if (err.code === 'auth/email-already-in-use') {
-        setAppError('এই মোবাইল নম্বরটি ইতিপূর্বে নিবন্ধিত হয়েছে। (This phone number is already registered.)');
-      } else if (err.code === 'auth/weak-password') {
-        setAppError('পাসওয়ার্ড কমপক্ষে ৬ ডিজিটের হতে হবে। (Password must be at least 6 characters.)');
-      } else {
-        setAppError(err.message || 'Error creating mobile account.');
-      }
+      setAppError(err.message || 'Error creating mobile account.');
     } finally {
       setLoadingAuth(false);
     }
@@ -273,17 +413,37 @@ export default function App() {
     setAppError(null);
     setAppSuccess(null);
 
-    const simulatedEmail = `${cleanPhone}@taskbazar.com`;
-
     try {
-      await signInWithEmailAndPassword(auth, simulatedEmail, passwordInput.trim());
+      // 1. Sign in anonymously
+      const anonCred = await signInAnonymously(auth);
+
+      // 2. Fetch profile from Firestore
+      const userRef = doc(db, 'users', cleanPhone);
+      const userSnap = await getDoc(userRef);
+      if (!userSnap.exists() || userSnap.data().password !== passwordInput.trim()) {
+        setAppError('ভুল মোবাইল নম্বর বা পাসওয়ার্ড। (Incorrect mobile number or password.)');
+        setLoadingAuth(false);
+        return;
+      }
+
+      const profile = { userId: userSnap.id, ...userSnap.data() } as AppUser;
+
+      // 3. Save custom session to localStorage
+      localStorage.setItem('taskbazar_custom_user', JSON.stringify({ id: cleanPhone, password: passwordInput.trim() }));
+
+      // 4. Update state
+      setUserProfile(profile);
+      setFirebaseUser({
+        ...anonCred.user,
+        uid: cleanPhone,
+        email: profile.email,
+        displayName: profile.displayName
+      } as any);
+
+      setAppSuccess('লগইন সফল হয়েছে! (Login successful!)');
     } catch (err: any) {
       console.error(err);
-      if (err.code === 'auth/user-not-found' || err.code === 'auth/wrong-password' || err.code === 'auth/invalid-credential') {
-        setAppError('ভুল মোবাইল নম্বর বা পাসওয়ার্ড। (Incorrect mobile number or password.)');
-      } else {
-        setAppError(err.message || 'Error logging in.');
-      }
+      setAppError(err.message || 'Error logging in.');
     } finally {
       setLoadingAuth(false);
     }
@@ -293,6 +453,7 @@ export default function App() {
   const handleLogout = async () => {
     setAppError(null);
     try {
+      localStorage.removeItem('taskbazar_custom_user');
       await signOut(auth);
       setActiveScreen('home');
     } catch (err) {

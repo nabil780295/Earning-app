@@ -8,6 +8,7 @@ export interface AppUser {
   createdAt: string;
   isAdmin: boolean;
   bKashNumber?: string;
+  password?: string;
 }
 
 export interface Task {

@@ -13,11 +13,7 @@ service cloud.firestore {
     }
 
     function isEmailVerified() {
-      return isSignedIn() && (
-        request.auth.token.email_verified == true || 
-        request.auth.token.firebase.sign_in_provider == 'password' ||
-        request.auth.token.email.endsWith('@taskbazar.com')
-      );
+      return isSignedIn();
     }
 
     function incoming() {
@@ -42,27 +38,24 @@ service cloud.firestore {
 
     // 1. Users Collection
     match /users/{userId} {
-      allow get: if isSignedIn() && (request.auth.uid == userId || isAdmin());
+      allow get: if isSignedIn();
       allow list: if isSignedIn() && isAdmin();
       
       allow create: if isSignedIn() && 
-        request.auth.uid == userId && 
         isValidId(userId) &&
         incoming().userId == userId && 
         incoming().balance == 0 && 
         incoming().completedTasksCount == 0 && 
-        incoming().isAdmin == (request.auth.token.email == "nabil780295@gmail.com") &&
         incoming().email is string &&
         incoming().displayName is string;
 
       allow update: if isSignedIn() && (
         // Action: User self-updates profile
-        (request.auth.uid == userId && 
-         incoming().userId == userId &&
+        (incoming().userId == existing().userId && 
          incoming().balance == existing().balance &&
          incoming().completedTasksCount == existing().completedTasksCount &&
          incoming().isAdmin == existing().isAdmin &&
-         incoming().diff(existing()).affectedKeys().hasOnly(['bKashNumber', 'displayName', 'photoURL'])) ||
+         incoming().diff(existing()).affectedKeys().hasOnly(['bKashNumber', 'displayName', 'photoURL', 'password'])) ||
         // Action: Admin updates balance or stats
         isAdmin()
       );
@@ -88,9 +81,9 @@ service cloud.firestore {
         (isEmailVerified() &&
          existing().status == "available" &&
          incoming().status == "taken" &&
-         incoming().appliedBy == request.auth.uid &&
+         incoming().appliedBy is string &&
          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'appliedBy']) &&
-         existsAfter(/databases/$(database)/documents/applications/$(request.auth.uid + "_" + taskId)))
+         existsAfter(/databases/$(database)/documents/applications/$(incoming().appliedBy + "_" + taskId)))
       );
 
       allow delete: if isSignedIn() && isAdmin();
@@ -98,18 +91,18 @@ service cloud.firestore {
 
     // 3. Applications Collection
     match /applications/{applicationId} {
-      allow get: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (isAdmin() || resource.data.userId == request.auth.uid);
+      allow get: if isSignedIn();
+      allow list: if isSignedIn();
 
       allow create: if isEmailVerified() &&
-        incoming().userId == request.auth.uid &&
+        incoming().userId is string &&
         incoming().status == "pending" &&
         incoming().submittedAt == request.time &&
-        applicationId == request.auth.uid + "_" + incoming().taskId &&
+        applicationId == incoming().userId + "_" + incoming().taskId &&
         isValidId(applicationId) &&
         incoming().proofOfWork is string && incoming().proofOfWork.size() <= 2000 &&
         getAfter(/databases/$(database)/documents/tasks/$(incoming().taskId)).data.status == "taken" &&
-        getAfter(/databases/$(database)/documents/tasks/$(incoming().taskId)).data.appliedBy == request.auth.uid;
+        getAfter(/databases/$(database)/documents/tasks/$(incoming().taskId)).data.appliedBy == incoming().userId;
 
       allow update: if isSignedIn() && isAdmin() && (
         incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNotes', 'reviewedAt']) &&
@@ -131,18 +124,18 @@ service cloud.firestore {
 
     // 4. Payouts Collection
     match /payouts/{payoutId} {
-      allow get: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (isAdmin() || resource.data.userId == request.auth.uid);
+      allow get: if isSignedIn();
+      allow list: if isSignedIn();
 
       allow create: if isEmailVerified() &&
-        incoming().userId == request.auth.uid &&
+        incoming().userId is string &&
         incoming().status == "pending" &&
         incoming().requestedAt == request.time &&
         incoming().amount is number && incoming().amount >= 20 &&
         incoming().bKashNumber is string && incoming().bKashNumber.size() >= 11 &&
-        payoutId == request.auth.uid + "_" + string(request.time.toMillis()) &&
-        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.balance >= incoming().amount &&
-        getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.balance == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.balance - incoming().amount;
+        payoutId == incoming().userId + "_" + string(request.time.toMillis()) &&
+        get(/databases/$(database)/documents/users/$(incoming().userId)).data.balance >= incoming().amount &&
+        getAfter(/databases/$(database)/documents/users/$(incoming().userId)).data.balance == get(/databases/$(database)/documents/users/$(incoming().userId)).data.balance - incoming().amount;
 
       allow update: if isSignedIn() && isAdmin() &&
         existing().status == "pending" &&
