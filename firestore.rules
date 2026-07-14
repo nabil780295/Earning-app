@@ -1,0 +1,156 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Default deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Helper functions
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isEmailVerified() {
+      return isSignedIn() && (
+        request.auth.token.email_verified == true || 
+        request.auth.token.firebase.sign_in_provider == 'password' ||
+        request.auth.token.email.endsWith('@taskbazar.com')
+      );
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        request.auth.token.email == "nabil780295@gmail.com" ||
+        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.isAdmin == true)
+      );
+    }
+
+    // 1. Users Collection
+    match /users/{userId} {
+      allow get: if isSignedIn() && (request.auth.uid == userId || isAdmin());
+      allow list: if isSignedIn() && isAdmin();
+      
+      allow create: if isSignedIn() && 
+        request.auth.uid == userId && 
+        isValidId(userId) &&
+        incoming().userId == userId && 
+        incoming().balance == 0 && 
+        incoming().completedTasksCount == 0 && 
+        incoming().isAdmin == (request.auth.token.email == "nabil780295@gmail.com") &&
+        incoming().email is string &&
+        incoming().displayName is string;
+
+      allow update: if isSignedIn() && (
+        // Action: User self-updates profile
+        (request.auth.uid == userId && 
+         incoming().userId == userId &&
+         incoming().balance == existing().balance &&
+         incoming().completedTasksCount == existing().completedTasksCount &&
+         incoming().isAdmin == existing().isAdmin &&
+         incoming().diff(existing()).affectedKeys().hasOnly(['bKashNumber', 'displayName', 'photoURL'])) ||
+        // Action: Admin updates balance or stats
+        isAdmin()
+      );
+    }
+
+    // 2. Tasks Collection
+    match /tasks/{taskId} {
+      allow get: if isSignedIn();
+      allow list: if isSignedIn(); 
+
+      allow create: if isSignedIn() && isAdmin() &&
+        isValidId(taskId) &&
+        incoming().taskId == taskId &&
+        incoming().status == "available" &&
+        incoming().postedBy == request.auth.uid &&
+        incoming().title is string && incoming().title.size() <= 100 &&
+        incoming().description is string && incoming().description.size() <= 1000 &&
+        incoming().amount is number && incoming().amount > 0;
+
+      allow update: if isSignedIn() && (
+        isAdmin() ||
+        // Action: User applies for a task
+        (isEmailVerified() &&
+         existing().status == "available" &&
+         incoming().status == "taken" &&
+         incoming().appliedBy == request.auth.uid &&
+         incoming().diff(existing()).affectedKeys().hasOnly(['status', 'appliedBy']) &&
+         existsAfter(/databases/$(database)/documents/applications/$(request.auth.uid + "_" + taskId)))
+      );
+
+      allow delete: if isSignedIn() && isAdmin();
+    }
+
+    // 3. Applications Collection
+    match /applications/{applicationId} {
+      allow get: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (isAdmin() || resource.data.userId == request.auth.uid);
+
+      allow create: if isEmailVerified() &&
+        incoming().userId == request.auth.uid &&
+        incoming().status == "pending" &&
+        incoming().submittedAt == request.time &&
+        applicationId == request.auth.uid + "_" + incoming().taskId &&
+        isValidId(applicationId) &&
+        incoming().proofOfWork is string && incoming().proofOfWork.size() <= 2000 &&
+        getAfter(/databases/$(database)/documents/tasks/$(incoming().taskId)).data.status == "taken" &&
+        getAfter(/databases/$(database)/documents/tasks/$(incoming().taskId)).data.appliedBy == request.auth.uid;
+
+      allow update: if isSignedIn() && isAdmin() && (
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNotes', 'reviewedAt']) &&
+        incoming().reviewedAt == request.time && (
+          // Approved: increments user balance, completed count, sets task to completed
+          (incoming().status == "approved" &&
+           getAfter(/databases/$(database)/documents/users/$(existing().userId)).data.balance == get(/databases/$(database)/documents/users/$(existing().userId)).data.balance + existing().amount &&
+           getAfter(/databases/$(database)/documents/users/$(existing().userId)).data.completedTasksCount == get(/databases/$(database)/documents/users/$(existing().userId)).data.completedTasksCount + 1 &&
+           getAfter(/databases/$(database)/documents/tasks/$(existing().taskId)).data.status == "completed") ||
+          // Rejected: sets task back to available and clears assignee
+          (incoming().status == "rejected" &&
+           getAfter(/databases/$(database)/documents/tasks/$(existing().taskId)).data.status == "available" &&
+           getAfter(/databases/$(database)/documents/tasks/$(existing().taskId)).data.appliedBy == null)
+        )
+      );
+
+      allow delete: if isSignedIn() && isAdmin();
+    }
+
+    // 4. Payouts Collection
+    match /payouts/{payoutId} {
+      allow get: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (isAdmin() || resource.data.userId == request.auth.uid);
+
+      allow create: if isEmailVerified() &&
+        incoming().userId == request.auth.uid &&
+        incoming().status == "pending" &&
+        incoming().requestedAt == request.time &&
+        incoming().amount is number && incoming().amount >= 20 &&
+        incoming().bKashNumber is string && incoming().bKashNumber.size() >= 11 &&
+        payoutId == request.auth.uid + "_" + string(request.time.toMillis()) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.balance >= incoming().amount &&
+        getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.balance == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.balance - incoming().amount;
+
+      allow update: if isSignedIn() && isAdmin() &&
+        existing().status == "pending" &&
+        incoming().status == "paid" &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paidAt']) &&
+        incoming().paidAt == request.time;
+
+      allow delete: if isSignedIn() && isAdmin();
+    }
+  }
+}

@@ -1,0 +1,94 @@
+{
+  "entities": {
+    "User": {
+      "title": "User Profile",
+      "description": "User account details, earnings, and stats",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "The unique user ID matching Firebase Auth uid" },
+        "email": { "type": "string", "format": "email", "description": "User email address" },
+        "displayName": { "type": "string", "description": "User's full name" },
+        "photoURL": { "type": "string", "description": "User avatar URL" },
+        "balance": { "type": "number", "description": "Current earnings in BDT (৳)" },
+        "completedTasksCount": { "type": "number", "description": "Number of successfully approved tasks" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Account creation timestamp" },
+        "isAdmin": { "type": "boolean", "description": "Whether the user has administrative privileges" },
+        "bKashNumber": { "type": "string", "description": "Associated bKash wallet number" }
+      },
+      "required": ["userId", "email", "displayName", "balance", "completedTasksCount", "createdAt", "isAdmin"]
+    },
+    "Task": {
+      "title": "Task Post",
+      "description": "Micro-task posted by the admin",
+      "type": "object",
+      "properties": {
+        "taskId": { "type": "string", "description": "Unique task ID" },
+        "title": { "type": "string", "maxLength": 100, "description": "Task title" },
+        "description": { "type": "string", "maxLength": 1000, "description": "Detailed guidelines for the task" },
+        "amount": { "type": "number", "description": "Payout amount in BDT (৳)" },
+        "deadline": { "type": "string", "description": "Deadline for completion" },
+        "category": { "type": "string", "description": "Category of the task (e.g., Social, Review, Survey)" },
+        "status": { "type": "string", "enum": ["available", "taken", "completed"], "description": "Current status of the task" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Creation timestamp" },
+        "postedBy": { "type": "string", "description": "User ID of the admin who posted the task" },
+        "appliedBy": { "type": "string", "description": "User ID of the applicant who took the task" }
+      },
+      "required": ["taskId", "title", "description", "amount", "deadline", "category", "status", "createdAt", "postedBy"]
+    },
+    "Application": {
+      "title": "Task Application",
+      "description": "Application/submission by a user for a task",
+      "type": "object",
+      "properties": {
+        "applicationId": { "type": "string", "description": "Unique application ID" },
+        "taskId": { "type": "string", "description": "Referenced task ID" },
+        "taskTitle": { "type": "string", "description": "Title of the task" },
+        "amount": { "type": "number", "description": "Earning amount of the task" },
+        "userId": { "type": "string", "description": "Applicant user ID" },
+        "userEmail": { "type": "string", "format": "email", "description": "Applicant email" },
+        "userName": { "type": "string", "description": "Applicant display name" },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"], "description": "Application status" },
+        "submittedAt": { "type": "string", "format": "date-time", "description": "Submission timestamp" },
+        "proofOfWork": { "type": "string", "maxLength": 2000, "description": "Applicant's text-based proof of completion" },
+        "adminNotes": { "type": "string", "description": "Feedback or notes left by admin" },
+        "reviewedAt": { "type": "string", "format": "date-time", "description": "Admin review timestamp" }
+      },
+      "required": ["applicationId", "taskId", "taskTitle", "amount", "userId", "userEmail", "userName", "status", "submittedAt", "proofOfWork"]
+    },
+    "PayoutRequest": {
+      "title": "Payout Request",
+      "description": "Request made by a user to withdraw earnings via bKash",
+      "type": "object",
+      "properties": {
+        "payoutId": { "type": "string", "description": "Unique payout request ID" },
+        "userId": { "type": "string", "description": "User requesting the payout" },
+        "userEmail": { "type": "string", "format": "email", "description": "User's email" },
+        "userName": { "type": "string", "description": "User's full name" },
+        "amount": { "type": "number", "description": "Requested withdrawal amount in BDT (৳)" },
+        "bKashNumber": { "type": "string", "description": "bKash personal wallet number" },
+        "status": { "type": "string", "enum": ["pending", "paid"], "description": "Payout processing status" },
+        "requestedAt": { "type": "string", "format": "date-time", "description": "Request timestamp" },
+        "paidAt": { "type": "string", "format": "date-time", "description": "Completion timestamp" }
+      },
+      "required": ["payoutId", "userId", "userEmail", "userName", "amount", "bKashNumber", "status", "requestedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "User",
+      "description": "User profiles collection"
+    },
+    "/tasks/{taskId}": {
+      "schema": "Task",
+      "description": "Tasks posted by admins"
+    },
+    "/applications/{applicationId}": {
+      "schema": "Application",
+      "description": "User task submissions"
+    },
+    "/payouts/{payoutId}": {
+      "schema": "PayoutRequest",
+      "description": "bKash cash-out payout requests"
+    }
+  }
+}

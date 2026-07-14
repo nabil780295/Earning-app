@@ -1,0 +1,6 @@
+{
+  "name": "TaskBazar",
+  "description": "A highly responsive, mobile-first micro-task marketplace for Bangladesh. Complete with task campaigns, bKash integration, and partner admin panel, secured with Firestore ABAC.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
